@@ -1,0 +1,120 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    outputs:
+      artifact:
+        value: ${{ jobs.verify.outputs.artifact }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dependencies:
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+      (!github.event.repository.private || vars.DEPENDENCY_REVIEW == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime, development, unknown
+          license-check: false
+          show-openssf-scorecard: false
+
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    services:
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '1' }}
+      - name: Detect documentation-only PRs
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the actual merge tree. Unknown bases and diff failures fall back to full CI.
+          if git diff --quiet "$BASE" HEAD -- . ':(exclude,top,glob)*.md' \
+            ':(exclude).github/*.md' ':(exclude).github/ISSUE_TEMPLATE/*' ':(exclude).github/banner.svg'; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Require a new version for changed API snapshots
+        if: github.event_name == 'pull_request' && steps.scope.outputs.docs != 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git cat-file -e "$BASE:api/openapi.json" && ! git diff --quiet "$BASE" HEAD -- api/openapi.json; then
+            old=$(git show "$BASE:api/openapi.json" | jq -er .info.version)
+            new=$(jq -er .info.version api/openapi.json)
+            if [[ "$old" == "$new" ]]; then
+              echo "::error::Bump the API version and regenerate api/openapi.json"
+              exit 1
+            fi
+          fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.scope.outputs.docs != 'true'
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: ${{ !inputs.release && 'maven' || '' }}
+          cache-dependency-path: |
+            pom.xml
+            .mvn/wrapper/maven-wrapper.properties
+      - name: Verify formatting, tests, schema and OpenAPI
+        if: steps.scope.outputs.docs != 'true'
+        shell: bash
+        env:
+          SBOM: ${{ inputs.release && startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          goals=(verify)
+          if [[ "$SBOM" == true ]]; then
+            goals+=(org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json -DprojectType=application)
+          fi
+          ./mvnw -B -ntp -Pintegration -DfailIfNoTests=true "${goals[@]}"
+      - name: Check runtime package
+        if: steps.scope.outputs.docs != 'true'
+        run: |
+          jar tf target/tastien-server-*.jar > target/packaged-files.txt
+          if grep -E '^BOOT-INF/lib/(springdoc-|swagger-|archunit-|spring-modulith-core-|jooq-(codegen|meta)|junit-|testcontainers-)' target/packaged-files.txt; then
+            exit 1
+          fi
+      - name: Upload verified build
+        id: upload
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.run_attempt }}
+          path: |
+            LICENSE
+            ${{ startsWith(github.ref, 'refs/tags/api-v') && 'api/openapi.json' || 'target/tastien-server-*.jar' }}
+            ${{ startsWith(github.ref, 'refs/tags/v') && 'target/bom.json' || '' }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

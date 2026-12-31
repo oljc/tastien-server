@@ -1,0 +1,7 @@
+* text=auto
+mvnw text eol=lf
+mvnw.cmd text eol=crlf
+*.java text eol=lf
+*.sql text eol=lf
+api/openapi.json text eol=lf
+src/main/jooq/*.xml text eol=lf linguist-generated=true

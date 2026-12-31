@@ -1,0 +1,13 @@
+server:
+  address: 127.0.0.1
+  servlet:
+    session:
+      cookie:
+        name: SESSION
+        secure: false
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/tastien}
+    username: ${DB_USER:tastien}
+iam:
+  origin: ${IAM_ORIGIN:http://localhost:5176}

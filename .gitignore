@@ -1,0 +1,11 @@
+target/
+.local/
+/config/application-local.yaml
+.env
+.env.*
+!.env.example
+.idea/
+*.iml
+.DS_Store
+*.log
+/native/target/

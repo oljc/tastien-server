@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if ! command -v brew >/dev/null 2>&1; then
+    printf '%s\n' '请先安装 Homebrew，并将 brew 加入 PATH。' >&2
+    exit 1
+fi
+
+JAVA_HOME="$(brew --prefix openjdk@25)/libexec/openjdk.jdk/Contents/Home"
+if [ ! -x "$JAVA_HOME/bin/java" ]; then
+    printf '%s\n' '请先执行 brew install openjdk@25。' >&2
+    exit 1
+fi
+export JAVA_HOME
+
+exec ./mvnw spring-boot:run -Dspring-boot.run.profiles=local "$@"

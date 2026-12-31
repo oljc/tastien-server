@@ -1,0 +1,6 @@
+spring:
+  datasource:
+    password: "填入本地 PostgreSQL 的 tastien 角色密码"
+
+iam:
+  keys: .local/iam-keys
